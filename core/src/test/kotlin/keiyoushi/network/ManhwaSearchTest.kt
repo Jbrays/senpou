@@ -18,7 +18,7 @@ class ManhwaSearchTest {
     fun buildsBothUserSuppliedSearchUrls() {
         for (domain in listOf("manhwa-latino.com", "manhwa-es.com")) {
             val request = ManhwaSearch.request("https://$domain", headers, 1, " ajumma ")
-            assertEquals("https://$domain/search/8864a5c8/ajumma/", request.url.toString())
+            assertEquals("https://$domain/search/63442a92/ajumma/", request.url.toString())
             assertEquals(headers, request.headers)
         }
     }
@@ -26,13 +26,13 @@ class ManhwaSearchTest {
     @Test
     fun normalizesWordsAndPaginates() {
         val request = ManhwaSearch.request("https://manhwa-es.com", headers, 2, " Mi  Cuñada ")
-        assertEquals("https://manhwa-es.com/search/8864a5c8/mi-cunada/page/2/", request.url.toString())
+        assertEquals("https://manhwa-es.com/search/63442a92/mi-cunada/page/2/", request.url.toString())
     }
 
     @Test
     fun queryCannotChangeUrlStructure() {
         val request = ManhwaSearch.request("https://manhwa-es.com", headers, 1, "a/b?c#d")
-        assertEquals(listOf("search", "8864a5c8", "a/b?c#d", ""), request.url.pathSegments)
+        assertEquals(listOf("search", "63442a92", "a/b?c#d", ""), request.url.pathSegments)
         assertEquals(null, request.url.query)
         assertEquals("", request.url.fragment.orEmpty())
     }

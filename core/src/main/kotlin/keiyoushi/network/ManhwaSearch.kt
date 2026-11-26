@@ -11,8 +11,8 @@ import java.util.Locale
 
 /** Search route shared by Manhwa-Latino and Manhwa-ES. */
 object ManhwaSearch {
-    // Route supplied from both websites on 2026-10-13. This token can rotate.
-    private const val TOKEN = "8864a5c8"
+    // Route supplied from both websites on 2026-11-26. This token can rotate.
+    private const val TOKEN = "63442a92"
 
     fun request(baseUrl: String, headers: Headers, page: Int, query: String): Request {
         val slug = Normalizer.normalize(query.trim().lowercase(Locale.ROOT), Normalizer.Form.NFD)
