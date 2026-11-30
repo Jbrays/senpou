@@ -15,17 +15,17 @@ import java.security.MessageDigest
 /** Decodes encrypted chapter payloads (`<b class="..." data-*="...">`) used by Manhwa-Latino and Manhwa-ES. */
 object ManhwaChapterDecoder {
     private val attrArrayRegex = Regex(
-        """\[\s*"(data-[^"]+)"\s*,\s*"([^"]+)"\s*,\s*"(data-[^"]+)"\s*,\s*"([^"]+)"\s*]""",
+        """\[\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*]""",
     )
     private val concatOrderRegex = Regex(
-        """getAttribute\(\s*\w+\[(\d+)]\s*\)\s*\|\|\s*""\s*\)\s*\+\s*\(\s*\w+\[\w+]\.getAttribute\(\s*\w+\[(\d+)]\s*""",
+        """getAttribute\(\s*\w+\[(\d+)]\s*\)\s*\|\|\s*["']["']\s*\)\s*\+\s*\(\s*\w+\[\w+]\.getAttribute\(\s*\w+\[(\d+)]\s*""",
     )
     private val keyMatrixRegex = Regex(
-        """=\s*(\[\s*\[\s*\d+(?:\s*,\s*\d+)*\s*](?:\s*,\s*\[\s*\d+(?:\s*,\s*\d+)*\s*])*\s*])\s*;""",
+        """=\s*(\[\s*\[\s*\d+(?:\s*,\s*\d+)*\s*](?:\s*,\s*\[\s*\d+(?:\s*,\s*\d+)*\s*])*\s*])\s*[;,]""",
     )
     private val keyJoinRegex = Regex("""\w+\(\s*\w+\[(\d+)]\s*\)""")
-    private val sepDeclRegex = Regex("""var\s+\w+\s*=\s*((?:"[^"]*"\s*\+\s*)*"[^"]*")\s*;""")
-    private val stringLiteralRegex = Regex(""""([^"]*)"""")
+    private val sepDeclRegex = Regex("""(?:var\s+|,)\s*\w+\s*=\s*((?:["'][^"']*["']\s*\+\s*)*["'][^"']*["'])\s*[;,]""")
+    private val stringLiteralRegex = Regex("""["']([^"']*)["']""")
 
     fun decodePages(document: Document, imageExtractor: (Element) -> String?): List<Page> {
         val scriptText = document.select("script")
@@ -33,17 +33,19 @@ object ManhwaChapterDecoder {
             .firstOrNull { it.contains("insertAdjacentHTML") && it.contains("querySelectorAll") }
             ?: return emptyList()
 
-        val attrsMatch = attrArrayRegex.find(scriptText) ?: return emptyList()
-        val attrArray = listOf(
-            attrsMatch.groupValues[1],
-            attrsMatch.groupValues[2],
-            attrsMatch.groupValues[3],
-            attrsMatch.groupValues[4],
-        )
+        val attrArray = attrArrayRegex.findAll(scriptText)
+            .map { listOf(it.groupValues[1], it.groupValues[2], it.groupValues[3], it.groupValues[4]) }
+            .firstOrNull { items -> items.count { it.startsWith("data-") } >= 2 }
+            ?: return emptyList()
 
         val orderMatch = concatOrderRegex.find(scriptText)
-        val firstAttr = attrArray.getOrNull(orderMatch?.groupValues?.get(1)?.toIntOrNull() ?: 2) ?: return emptyList()
-        val secondAttr = attrArray.getOrNull(orderMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0) ?: return emptyList()
+        val dataAttrs = attrArray.filter { it.startsWith("data-") }
+        val firstAttr = orderMatch?.groupValues?.get(1)?.toIntOrNull()?.let(attrArray::getOrNull)
+            ?: dataAttrs.getOrNull(1)
+            ?: return emptyList()
+        val secondAttr = orderMatch?.groupValues?.get(2)?.toIntOrNull()?.let(attrArray::getOrNull)
+            ?: dataAttrs.getOrNull(0)
+            ?: return emptyList()
 
         val matrixMatch = keyMatrixRegex.find(scriptText) ?: return emptyList()
         val keyParts = parseIntMatrix(matrixMatch.groupValues[1]).map { codes ->
@@ -51,12 +53,11 @@ object ManhwaChapterDecoder {
         }
 
         val afterMatrix = scriptText.substring(matrixMatch.range.last + 1)
-        val joinStatement = afterMatrix.substringBefore(";")
-        val joinIndices = keyJoinRegex.findAll(joinStatement).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+        val beforeReturn = afterMatrix.substringBefore("return function")
+        val joinIndices = keyJoinRegex.findAll(beforeReturn).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
         if (joinIndices.isEmpty()) return emptyList()
         val key = joinIndices.mapNotNull { keyParts.getOrNull(it) }.joinToString("")
 
-        val beforeReturn = afterMatrix.substringBefore("return function")
         val sepMatch = sepDeclRegex.findAll(beforeReturn).lastOrNull() ?: return emptyList()
         val separator = stringLiteralRegex.findAll(sepMatch.groupValues[1]).joinToString("") { it.groupValues[1] }
 
