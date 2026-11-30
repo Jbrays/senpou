@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.ManhwaChapterDecoder
 import keiyoushi.network.ManhwaSearch
 import keiyoushi.network.rateLimit
 import okhttp3.MediaType.Companion.toMediaType
@@ -164,6 +165,9 @@ abstract class ManhwaEs : Madara() {
         ?: super.imageFromElement(element)
 
     override fun pageListParse(document: Document): List<Page> {
+        val decoded = ManhwaChapterDecoder.decodePages(document, ::imageFromElement)
+        if (decoded.isNotEmpty()) return decoded
+
         val primary = super.pageListParse(document).filter { !it.imageUrl.isNullOrBlank() }
         if (primary.isNotEmpty()) return primary
 
