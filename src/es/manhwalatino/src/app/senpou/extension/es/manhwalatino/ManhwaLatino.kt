@@ -164,26 +164,10 @@ abstract class ManhwaLatino : Madara() {
         ?: super.imageFromElement(element)
 
     override fun pageListParse(document: Document): List<Page> {
-        val decoded = ManhwaChapterDecoder.decodePages(document, ::imageFromElement)
-        if (decoded.isNotEmpty()) return decoded
-
-        val primary = super.pageListParse(document).filter { !it.imageUrl.isNullOrBlank() }
-        if (primary.isNotEmpty()) return primary
-
-        val fallbackSelectors = listOf(
-            "div.page-break img",
-            "li.blocks-gallery-item img",
-            ".reading-content img",
-        )
-        for (selector in fallbackSelectors) {
-            val urls = document.select(selector)
-                .mapNotNull { imageFromElement(it)?.takeIf { url -> url.isNotBlank() && !url.startsWith("data:image/svg") } }
-                .distinct()
-            if (urls.isNotEmpty()) {
-                return urls.mapIndexed { index, url -> Page(index, document.location(), url) }
-            }
+        if (ManhwaChapterDecoder.hasDecoderScript(document)) {
+            return ManhwaChapterDecoder.decodePages(document, ::imageFromElement)
         }
-        return emptyList()
+        return super.pageListParse(document)
     }
 
     private val chapterListNextPageSelector = "div.pagination > span.current + span"

@@ -12,61 +12,61 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.io.IOException
 
 /** Decodes encrypted chapter payloads by executing the page's own decoder script in QuickJS. */
 object ManhwaChapterDecoder {
+    fun hasDecoderScript(document: Document): Boolean = findDecoderScript(document) != null
+
     fun decodePages(document: Document, imageExtractor: (Element) -> String?): List<Page> {
-        val scriptText = document.select("script")
-            .mapNotNull { it.data().takeIf(String::isNotBlank) }
-            .firstOrNull { it.contains("insertAdjacentHTML") && it.contains("querySelectorAll") }
-            ?: return emptyList()
+        val scriptText = findDecoderScript(document) ?: return emptyList()
 
         val root = document.selectFirst(".reading-content") ?: document
         val rawNodes = JsonArray(
             root.allElements.mapNotNull { el ->
-                val dataAttrs = el.attributes()
-                    .filter { it.key.startsWith("data-") }
-                    .associate { it.key to JsonPrimitive(it.value) }
-                if (dataAttrs.isEmpty()) return@mapNotNull null
+                val attrs = el.attributes().associate { it.key to JsonPrimitive(it.value) }
+                if (attrs.keys.none { it.startsWith("data-") }) return@mapNotNull null
                 JsonObject(
                     mapOf(
                         "tag" to JsonPrimitive(el.tagName().uppercase()),
                         "cls" to JsonPrimitive(el.className()),
-                        "attrs" to JsonObject(dataAttrs),
+                        "attrs" to JsonObject(attrs),
                     ),
                 )
             },
         )
-        if (rawNodes.isEmpty()) return emptyList()
+        if (rawNodes.isEmpty()) {
+            throw IOException("Decoder script found, but no encrypted nodes inside .reading-content")
+        }
 
-        val jsProgram = buildString {
+        val shimJs = buildString {
             append(
                 """
-                if (typeof atob !== "function") {
-                    var atob = function(input) {
-                        var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
-                        var str = String(input).replace(/=+$/, "");
-                        var output = "";
-                        for (var bc = 0, bs = 0, buffer, i = 0; (buffer = str.charAt(i++)); ~buffer && (bs = bc % 4 ? bs * 64 + buffer : buffer, bc++ % 4) ? output += String.fromCharCode(255 & bs >> (-2 * bc & 6)) : 0) {
-                            buffer = chars.indexOf(buffer);
-                        }
-                        return output;
-                    };
-                }
-                var __results = [];
-                var __raw =
+                globalThis.atob = function(input) {
+                    var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+                    var str = String(input).replace(/=+$/, "");
+                    var output = "";
+                    for (var bc = 0, bs = 0, buffer, i = 0; (buffer = str.charAt(i++)); ~buffer && (bs = bc % 4 ? bs * 64 + buffer : buffer, bc++ % 4) ? output += String.fromCharCode(255 & bs >> (-2 * bc & 6)) : 0) {
+                        buffer = chars.indexOf(buffer);
+                    }
+                    return output;
+                };
+                globalThis.__results = [];
+                globalThis.__raw =
                 """.trimIndent(),
             )
             append(rawNodes.toString())
             append(
                 """
                 ;
-                var __nodes = __raw.map(function(item) {
+                globalThis.__nodes = globalThis.__raw.map(function(item) {
                     var grandParent = { nodeType: 1, removeChild: function() {}, previousSibling: null };
+                    var classes = item.cls ? item.cls.trim().split(/\s+/) : [];
                     return {
                         nodeType: 1,
                         tagName: item.tag,
                         className: item.cls,
+                        classList: { contains: function(c) { return classes.indexOf(c) !== -1; } },
                         _attrs: item.attrs,
                         previousSibling: null,
                         parentNode: {
@@ -82,12 +82,15 @@ object ManhwaChapterDecoder {
                         getAttribute: function(name) {
                             return Object.prototype.hasOwnProperty.call(this._attrs, name) ? this._attrs[name] : null;
                         },
+                        hasAttribute: function(name) {
+                            return Object.prototype.hasOwnProperty.call(this._attrs, name);
+                        },
                         insertAdjacentHTML: function(pos, html) {
-                            __results.push(html);
+                            globalThis.__results.push(html);
                         }
                     };
                 });
-                var document = {
+                globalThis.document = {
                     currentScript: null,
                     head: {},
                     createElement: function(tag) {
@@ -95,37 +98,67 @@ object ManhwaChapterDecoder {
                     },
                     getElementsByTagName: function() { return []; },
                     querySelectorAll: function(sel) {
-                        var m = /^\[([^\]]+)\]$/.exec(sel);
-                        if (m) {
-                            var attr = m[1];
-                            return __nodes.filter(function(n) { return n.getAttribute(attr) !== null; });
+                        var s = String(sel).trim();
+                        var mAttr = /^\[([^\]=]+)\]$/.exec(s);
+                        if (mAttr) {
+                            var attr = mAttr[1];
+                            return globalThis.__nodes.filter(function(n) { return n.getAttribute(attr) !== null; });
                         }
-                        return __nodes;
+                        var mTagCls = /^([a-zA-Z0-9_-]*)\.([a-zA-Z0-9_-]+)$/.exec(s);
+                        if (mTagCls) {
+                            var tag = mTagCls[1].toUpperCase();
+                            var cls = mTagCls[2];
+                            return globalThis.__nodes.filter(function(n) {
+                                return (!tag || n.tagName === tag) && n.classList.contains(cls);
+                            });
+                        }
+                        return globalThis.__nodes;
                     }
                 };
                 """.trimIndent(),
             )
-            append("\n")
-            append(scriptText)
-            append("\nJSON.stringify(__results);")
         }
 
-        val resultJson = runCatching {
+        val resultJson = try {
             QuickJs.create().use { quickJs ->
-                quickJs.evaluate(jsProgram) as? String
+                quickJs.evaluate(shimJs)
+                quickJs.evaluate(scriptText)
+                quickJs.evaluate("JSON.stringify(globalThis.__results)") as? String
             }
-        }.getOrNull() ?: return emptyList()
+        } catch (t: Throwable) {
+            throw IOException("QuickJS error: ${t.javaClass.simpleName}: ${t.message}", t)
+        } ?: throw IOException("QuickJS returned null result")
 
-        val fragments = runCatching {
-            Json.parseToJsonElement(resultJson).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull }
-        }.getOrNull() ?: return emptyList()
+        val fragments = Json.parseToJsonElement(resultJson).jsonArray
+            .mapNotNull { it.jsonPrimitive.contentOrNull }
 
         val pageUrls = fragments.mapNotNull { htmlFragment ->
             val fragmentDoc = Jsoup.parseBodyFragment(htmlFragment, document.location())
             val img = fragmentDoc.selectFirst("img") ?: return@mapNotNull null
-            imageExtractor(img)?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("data:image/svg") }
+            extractImageUrl(img, imageExtractor)
+        }
+
+        if (pageUrls.isEmpty()) {
+            throw IOException("Decoder produced 0 pages (fragments=${fragments.size}, nodes=${rawNodes.size})")
         }
 
         return pageUrls.mapIndexed { index, url -> Page(index, document.location(), url) }
+    }
+
+    private fun findDecoderScript(document: Document): String? = document.select("script")
+        .mapNotNull { it.data().takeIf(String::isNotBlank) }
+        .firstOrNull { it.contains("insertAdjacentHTML") && it.contains("querySelectorAll") }
+
+    private fun extractImageUrl(img: Element, imageExtractor: (Element) -> String?): String? {
+        val raw = listOf("data-lzl-src", "data-src", "data-lazy-src", "src")
+            .firstNotNullOfOrNull { attr -> img.attr(attr).trim().takeIf(String::isNotBlank) }
+            ?: imageExtractor(img)?.trim()
+            ?: return null
+        if (raw.startsWith("data:image/svg")) return null
+        return when {
+            raw.startsWith("http://") || raw.startsWith("https://") -> raw
+            raw.startsWith("//") -> "https:$raw"
+            else -> imageExtractor(img)?.trim()?.takeIf(String::isNotBlank) ?: raw
+        }
     }
 }
