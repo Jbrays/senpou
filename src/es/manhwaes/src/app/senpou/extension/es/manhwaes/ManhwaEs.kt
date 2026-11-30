@@ -160,6 +160,10 @@ abstract class ManhwaEs : Madara() {
     override val mangaDetailsSelectorDescription = "div.post-content_item:contains(Resumen) div.summary-container"
     override val pageListParseSelector = "div.page-break img.wp-manga-chapter-img"
 
+    override fun imageFromElement(element: Element): String? =
+        element.attr("abs:data-lzl-src").ifBlank { null }
+            ?: super.imageFromElement(element)
+
     override fun pageListParse(document: Document): List<Page> {
         val primary = super.pageListParse(document).filter { !it.imageUrl.isNullOrBlank() }
         if (primary.isNotEmpty()) return primary
