@@ -4,6 +4,7 @@ import eu.kanade.tachiyomi.multisrc.madara.Madara
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.util.asJsoup
@@ -157,6 +158,26 @@ abstract class ManhwaLatino : Madara() {
     override val mangaDetailsSelectorStatus = "div.post-content_item:contains(Estado del comic) > div.summary-content"
     override val mangaDetailsSelectorDescription = "div.post-content_item:contains(Resumen) div.summary-container"
     override val pageListParseSelector = "div.page-break img.wp-manga-chapter-img"
+
+    override fun pageListParse(document: Document): List<Page> {
+        val primary = super.pageListParse(document).filter { !it.imageUrl.isNullOrBlank() }
+        if (primary.isNotEmpty()) return primary
+
+        val fallbackSelectors = listOf(
+            "div.page-break img",
+            "li.blocks-gallery-item img",
+            ".reading-content img",
+        )
+        for (selector in fallbackSelectors) {
+            val urls = document.select(selector)
+                .mapNotNull { imageFromElement(it)?.takeIf { url -> url.isNotBlank() && !url.startsWith("data:image/svg") } }
+                .distinct()
+            if (urls.isNotEmpty()) {
+                return urls.mapIndexed { index, url -> Page(index, document.location(), url) }
+            }
+        }
+        return emptyList()
+    }
 
     private val chapterListNextPageSelector = "div.pagination > span.current + span"
 
